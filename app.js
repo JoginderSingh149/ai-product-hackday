@@ -1,0 +1,236 @@
+import { questions, comingSoon } from './questions.js';
+import { CONTENT, DELIVERY, LABEL, RUBRIC } from './scoring.js';
+import { deliveryMean } from './scoring.js';
+import { RATE, isSilent, speech } from './audio.js';
+
+const $main = document.getElementById('main'), $nav = document.getElementById('nav'), $live = document.getElementById('live');
+let me = { user: null }, current = null, stream = null; // current: the interview in this tab, with its videos
+const videos = new Map(); // attempt id -> local video URL; never uploaded, gone when the tab closes
+
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (v === false || v == null) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); }
+  e.append(...kids.flat().filter(x => x != null && x !== false)); return e;
+}
+const say = t => { $live.textContent = ''; setTimeout(() => { $live.textContent = t; }, 50); };
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const one = n => n === null ? 'Not scored' : `${(Math.round(n * 10) / 10).toFixed(1)} out of 5`;
+function show(title, ...kids) { const t = h('h1', { tabIndex: -1 }, title); $main.replaceChildren(t, ...kids.flat().filter(Boolean)); document.title = `${title} - InterviewMirror`; t.focus(); scrollTo(0, 0); }
+const DEMO = document.documentElement.dataset.mode === 'demo'; // the GitHub Pages build: no server, no AI
+const overallText = (score, del) => score !== null ? one(score) : del !== null && del !== undefined ? `Delivery only: ${one(del)}` : 'Not scored';
+async function api(method, path, data) {
+  if (DEMO) return (await import('./local-api.js')).localApi(method, path, data);
+  let r; try { r = await fetch('/api' + path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(data ?? {}) }); } catch { throw new Error('Cannot reach InterviewMirror. Check it is still running.'); }
+  const b = await r.json().catch(() => ({})); if (!r.ok) throw new Error(b.error ?? 'Something went wrong.'); return b;
+}
+const errorLine = () => h('p', { class: 'error', role: 'alert' });
+// Runs an action from a button: no double clicks, errors shown in words.
+const act = (err, fn) => async ev => { const b = ev?.currentTarget; ev?.preventDefault?.(); if (b?.tagName === 'BUTTON') b.disabled = true; err.textContent = ''; try { await fn(ev); } catch (e) { err.textContent = e.message; } finally { if (b?.tagName === 'BUTTON') b.disabled = false; } };
+
+// ---------- background speech processing ----------
+function worker(file, type, onprogress) {
+  let w, n = 0; const waiting = new Map();
+  const start = () => { w = new Worker(file, { type }); w.onmessage = ({ data }) => { if (data.progress != null) return onprogress?.(data.progress); const p = waiting.get(data.id); if (!p) return; waiting.delete(data.id); data.error ? p.no(new Error(data.error)) : p.ok(data); }; w.onerror = e => { e.preventDefault?.(); const err = new Error(e.message || 'Speech processing could not start.'); for (const p of waiting.values()) p.no(err); waiting.clear(); w.terminate(); w = null; }; };
+  return audio => new Promise((ok, no) => { if (!w) start(); const id = ++n; waiting.set(id, { ok, no }); w.postMessage({ id, audio }); });
+}
+let loadNote = () => {};
+const whisper = worker('whisper-worker.js', 'module', p => loadNote(p)), uhm = worker('uhm-worker.js', 'classic');
+async function pcm(blob) {
+  const c = new AudioContext(); let a; try { a = await c.decodeAudioData(await blob.arrayBuffer()); } finally { c.close(); }
+  const o = new OfflineAudioContext(1, Math.ceil(a.duration * RATE), RATE), s = o.createBufferSource(); s.buffer = a; s.connect(o.destination); s.start(); return (await o.startRendering()).getChannelData(0);
+}
+// One answer: transcript first, then fillers, then save. Failure is kept so the user can try again.
+function process(item) {
+  item.status = 'working'; item.error = null;
+  item.done = (async () => {
+    try {
+      const { text } = await whisper(item.audio);
+      if (!/[a-z]{2}/i.test(text)) throw new Error('No words were recognised in this answer.');
+      let fillers = null;
+      if (me.fillers && item.run.delivery) try { fillers = (await uhm(item.audio)).fillers; } catch (e) { console.warn('fillers', e); item.run.fillerProblem = true; }
+      const measures = { ...speech(item.audio), fillers };
+      const { id } = await api('POST', `/runs/${item.run.id}/attempts`, { q: item.q, transcript: text, measures });
+      videos.set(id, URL.createObjectURL(item.video)); item.audio = null; item.status = 'saved';
+    } catch (e) { item.status = 'failed'; item.error = e.message; }
+    item.run.onchange?.();
+  })();
+}
+
+// ---------- pages ----------
+function stopCamera() { stream?.getTracks().forEach(t => t.stop()); stream = null; speechSynthesis?.cancel(); }
+function dropVideos() { for (const u of videos.values()) URL.revokeObjectURL(u); videos.clear(); }
+function nav() {
+  $nav.replaceChildren(...(me.user ? [h('a', { href: '#home' }, 'Home'), h('a', { href: '#account' }, DEMO ? 'Your data' : 'Account'), !DEMO && h('button', { onclick: async () => { if (busy() && !confirm('Your interview is still being processed and will be lost. Sign out?')) return; try { await api('POST', '/logout'); } catch (e) { return alert(e.message); } me.user = null; current = null; stopCamera(); dropVideos(); goTo('home'); route(); } }, 'Sign out')].filter(Boolean) : []));
+}
+const busy = () => !!current && (current.recording || current.items.some(i => i.status !== 'saved'));
+addEventListener('beforeunload', e => { if (busy()) e.preventDefault(); });
+
+function signIn() {
+  const err = errorLine(), name = h('input', { autocomplete: 'username', required: true, name: 'username' }), pw = h('input', { type: 'password', required: true, name: 'password', autocomplete: 'current-password' });
+  const go = path => act(err, async () => { await api('POST', path, { name: name.value, password: pw.value }); me = await api('GET', '/me'); route(); });
+  show('Practise a video interview', h('p', {}, 'Answer common interview questions on camera. Then see what to fix in each answer, and try again.'),
+    h('form', { class: 'card', onsubmit: go('/login') }, h('h2', {}, 'Sign in or create an account'), h('label', {}, 'Username', name), h('label', {}, 'Password (at least 10 characters)', pw),
+      h('p', { class: 'muted' }, 'No email is needed. That also means a forgotten password cannot be reset, so keep it safe.'), err,
+      h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'Sign in'), h('button', { type: 'button', onclick: go('/signup') }, 'Create account'))));
+}
+
+async function home() {
+  let runs = [], problem = ''; try { runs = (await api('GET', '/runs')).runs; } catch (e) { problem = e.message; }
+  const opt = JSON.parse(localStorage.getItem('im_options') || '{}');
+  const count = h('select', {}, Array.from({ length: 10 }, (_, i) => h('option', { value: i + 1, selected: i + 1 === (opt.planned ?? 5) }, String(i + 1))));
+  const pick = (list, v) => h('select', {}, list.map(([val, t]) => h('option', { value: val, selected: val === v }, t)));
+  const prep = pick([[30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [0, 'No timer']], opt.prep ?? 30), limit = pick([[120, '2 minutes'], [180, '3 minutes'], [0, 'No timer (stops at 5 minutes)']], opt.limit ?? 120);
+  const del = h('input', { type: 'checkbox', checked: opt.delivery ?? true }), read = h('input', { type: 'checkbox', checked: opt.read ?? false });
+  const est = h('p', { class: 'muted' }); const upd = () => { const p = +prep.value, l = +limit.value; est.textContent = p && l ? `Up to ${Math.ceil(count.value * (p + l) / 60)} minutes, plus feedback.` : 'Takes as long as you need, plus feedback.'; }; [count, prep, limit].forEach(x => x.addEventListener('change', upd)); upd();
+  show('Your practice', DEMO && h('section', { class: 'card' }, h('h2', {}, 'This is a demo'), h('p', {}, 'It runs entirely in your browser. You can record, replay and retry answers, and see transcripts and scores for length, pace and pauses. It has no accounts, no AI feedback on what you say, and no filler-word score.')),
+    h('section', { class: 'card' }, h('h2', {}, 'New mock interview'), h('p', {}, 'Question set: common interview questions'),
+      h('label', {}, 'How many questions? ', count), h('label', {}, 'Time to prepare ', prep), h('label', {}, 'Time to answer ', limit),
+      h('label', { class: 'check' }, read, 'Read each question aloud'), h('label', { class: 'check' }, del, 'Score delivery (length, pace, pauses and fillers). Turn off if these would not be fair to how you speak.'), est,
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => { const o = { planned: +count.value, prep: +prep.value, limit: +limit.value, delivery: del.checked, read: read.checked }; localStorage.setItem('im_options', JSON.stringify(o)); check(o); } }, 'Continue')),
+      h('h3', {}, 'Job-role question sets'), h('ul', {}, comingSoon.map(r => h('li', {}, r, ' ', h('span', { class: 'muted' }, '(Coming soon)'))))),
+    h('section', { class: 'card' }, h('h2', {}, 'Past interviews'), problem && h('p', { class: 'error' }, problem), runs.length ? h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, ['Date', 'Answered', 'Overall score'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, runs.map(r => h('tr', {}, h('td', {}, h('a', { href: `#run/${r.id}` }, new Date(r.created).toLocaleString())), h('td', {}, `${r.answered} of ${r.planned}`), h('td', {}, overallText(r.score, r.deliveryScore))))))) : !problem && h('p', {}, 'Nothing here yet.')));
+}
+
+const privacyList = () => h('ul', {}, [
+  'Your video and audio stay in this browser tab. They are never uploaded, and are lost when you close the tab.',
+  'Speech is turned into text on your device. The first time, your browser downloads a speech model (about 77 MB) from Hugging Face, and software from jsDelivr.',
+  me.fillers && 'Fillers are found on your device using Uhm by Desert Ant Labs (about 24 MB the first time). It contacts Desert Ant Labs to check its licence, sending a random ID for this browser, this site\'s address and version details, but not your audio or words.',
+  me.ai ? 'Each question and your transcript are sent to Groq, an AI service that stores data in the United States, to get feedback. Your username, video and audio are not sent. Do not say anything you want kept private.' : 'AI feedback is not connected, so nothing you say is sent to an AI service.',
+  DEMO ? 'Transcripts and measurements are saved only in this browser, until you delete them. Anyone else who uses this browser profile could see them.' : 'Transcripts, measurements, feedback and scores are saved to your account until you delete them.'].filter(Boolean).map(t => h('li', {}, t)));
+
+function check(opt) {
+  const err = errorLine(), agree = h('input', { type: 'checkbox' }), video = h('video', { class: 'self', autoplay: true, muted: true, playsInline: true, hidden: true, 'aria-label': 'Your camera preview' }), lvl = h('meter', { min: 0, max: 0.4, value: 0, 'aria-label': 'Microphone level' });
+  const note = h('p', { role: 'status' }, 'Agree, then check your camera and microphone.'), dl = h('p', { role: 'status', class: 'muted' }), mic = h('select', { disabled: true }), cam = h('select', { disabled: true });
+  const start = h('button', { class: 'primary', disabled: true }, 'Start interview'), test = h('button', { disabled: true }, 'Check camera and microphone');
+  let ctx, tick, heard = false, modelReady = false;
+  const ready = () => { start.disabled = !(heard && agree.checked && modelReady && stream); };
+  const end = () => { clearInterval(tick); ctx?.close(); ctx = null; };
+  const open = act(err, async () => {
+    end(); stopCamera(); heard = false; ready();
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: mic.value ? { deviceId: { exact: mic.value } } : true, video: cam.value ? { deviceId: { exact: cam.value } } : true }); } catch (e) { throw new Error(e.name === 'NotAllowedError' ? 'Camera or microphone access was blocked. Allow both for this page in your browser, then check again.' : e.name === 'NotFoundError' ? 'No camera or microphone was found. InterviewMirror needs both.' : 'Could not open the camera or microphone. Another app may be using it.'); }
+    if (!video.isConnected) return stopCamera();
+    video.hidden = false; video.srcObject = stream;
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    for (const [sel, kind, track] of [[mic, 'audioinput', stream.getAudioTracks()[0]], [cam, 'videoinput', stream.getVideoTracks()[0]]]) { const id = track.getSettings().deviceId; sel.replaceChildren(...devs.filter(d => d.kind === kind).map(d => h('option', { value: d.deviceId, selected: d.deviceId === id }, d.label || kind))); sel.disabled = false; }
+    ctx = new AudioContext(); ctx.resume(); const an = ctx.createAnalyser(), buf = new Float32Array(an.fftSize); ctx.createMediaStreamSource(stream).connect(an); note.textContent = 'Say a few words.';
+    tick = setInterval(() => { if (!video.isConnected) return end(); an.getFloatTimeDomainData(buf); let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v)); lvl.value = m; if (m > .05 && !heard) { heard = true; note.textContent = 'Sound detected. You are ready.'; ready(); } }, 100);
+    if (!modelReady) { dl.textContent = 'Getting the speech model ready…'; loadNote = p => { dl.textContent = `Downloading the speech model: ${Math.round(p)}%`; }; whisper(null).then(() => { modelReady = true; dl.textContent = 'Speech model ready.'; ready(); }, e => { dl.textContent = ''; err.textContent = `The speech model could not load: ${e.message}`; }); if (me.fillers && opt.delivery) uhm(null).catch(e => console.warn('fillers', e)); }
+  });
+  test.addEventListener('click', open); mic.addEventListener('change', open); cam.addEventListener('change', open);
+  agree.addEventListener('change', () => { test.disabled = !agree.checked; ready(); });
+  start.addEventListener('click', act(err, async () => { const { id } = await api('POST', '/runs', { planned: opt.planned, delivery: opt.delivery }); end(); dropVideos(); current = { id, ...opt, items: [], recording: true }; goTo('interview'); ask(0); }));
+  show('Before you start', h('section', { class: 'card' }, h('h2', {}, 'What is recorded, sent and saved'), privacyList(), h('p', {}, DEMO ? 'Scores come from simple rules. They can be wrong, and they do not predict whether you would be hired.' : 'Scores come from simple rules and an AI. They can be wrong, and they do not predict whether you would be hired.'), h('label', { class: 'check' }, agree, 'I understand and agree')),
+    h('section', { class: 'card' }, h('h2', {}, 'Camera and microphone'), video, h('div', { class: 'row' }, test), h('label', {}, 'Microphone ', mic), h('label', {}, 'Camera ', cam), lvl, note, dl, err, h('div', { class: 'row' }, start, h('button', { onclick: () => { end(); stopCamera(); home(); } }, 'Back'))));
+}
+
+// Ask one question: prepare, record, check for sound. `retry` returns to the results afterwards.
+function ask(q, retry = false) {
+  const run = current, total = run.planned; run.recording = true; let timer, left, rec, arec, finished = false;
+  const err = errorLine(), status = h('p', { role: 'status' }), time = h('p', { class: 'timer', role: 'timer', 'aria-live': 'off' }), video = h('video', { class: 'self', autoplay: true, muted: true, playsInline: true, 'aria-label': 'Your camera preview' }), buttons = h('div', { class: 'row' });
+  video.srcObject = stream;
+  const speak = () => { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(questions[q])); };
+  const leave = () => { finished = true; clearInterval(timer); speechSynthesis?.cancel(); };
+  const alive = () => video.isConnected && current === run;
+  const count = (secs, label, end) => { clearInterval(timer); const t0 = performance.now(); let warned = false; const f = () => { if (!alive()) { leave(); if (rec?.state === 'recording') { rec.onstop = null; rec.stop(); arec.stop(); } if (current === run) run.recording = false; return; } const gone = (performance.now() - t0) / 1000; left = secs ? Math.max(0, secs - gone) : gone; time.textContent = `${label}: ${clock(secs ? Math.ceil(left) : left)}${secs ? ' left' : ''}`; if (secs && left <= 10 && !warned) { warned = true; say('10 seconds left'); } if (secs && left <= 0) end(); }; f(); timer = setInterval(f, 200); };
+  function prepare() {
+    finished = false; status.textContent = 'Get ready. Recording has not started.'; const startB = h('button', { class: 'primary', onclick: record }, 'Start recording now');
+    buttons.replaceChildren(startB, ...(window.speechSynthesis ? [h('button', { onclick: speak }, 'Read question aloud')] : []), ...(!retry && run.items.length ? [h('button', { onclick: () => { leave(); finishRun(); } }, 'Finish now and get feedback')] : []), ...(retry ? [h('button', { onclick: () => { leave(); run.recording = false; stopCamera(); results(run.id); } }, 'Cancel')] : []));
+    if (run.prep) count(run.prep, 'Preparation', record); else { time.textContent = 'No preparation timer. Start when you are ready.'; }
+    if (run.read && window.speechSynthesis) speak();
+  }
+  function record() {
+    if (finished || rec?.state === 'recording') return; speechSynthesis?.cancel(); clearInterval(timer);
+    const live = stream?.getTracks() ?? []; if (live.length < 2 || live.some(t => t.readyState !== 'live')) { err.textContent = 'The camera or microphone stopped. Reconnect it, then press Try again.'; buttons.replaceChildren(h('button', { class: 'primary', onclick: act(err, async () => { stopCamera(); stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); video.srcObject = stream; prepare(); }) }, 'Try again')); return; }
+    const v = [], a = []; rec = new MediaRecorder(stream); arec = new MediaRecorder(new MediaStream(stream.getAudioTracks()));
+    rec.ondataavailable = e => v.push(e.data); arec.ondataavailable = e => a.push(e.data);
+    const both = Promise.all([rec, arec].map(r => new Promise(ok => { r.onstop = ok; })));
+    rec.start(); arec.start(); status.textContent = '● Recording'; say('Recording');
+    const stop = () => { if (rec.state !== 'recording') return; clearInterval(timer); status.textContent = 'Checking your recording…'; buttons.replaceChildren(); rec.stop(); arec.stop(); };
+    const stopB = h('button', { class: 'primary', onclick: stop }, 'Stop and save answer'); buttons.replaceChildren(stopB); stopB.focus();
+    count(run.limit || 0, run.limit ? 'Answer' : 'Recording', stop); if (!run.limit) setTimeout(() => { if (rec?.state === 'recording' && alive()) stop(); }, 300000);
+    both.then(async () => {
+      if (!alive()) return; leave(); let audio; try { audio = await pcm(new Blob(a, { type: arec.mimeType })); } catch { audio = new Float32Array(0); }
+      if (!alive()) return;
+      if (isSilent(audio) || speech(audio).speechSeconds < 1) { err.textContent = 'No speech was heard in that recording, so it was not used. Check your microphone and try again.'; return prepare(); }
+      err.textContent = ''; const item = { run, q, audio, video: new Blob(v, { type: rec.mimeType }) }; run.items.push(item); process(item);
+      if (retry) { run.recording = false; stopCamera(); return finishRun(); }
+      if (q + 1 >= total) return finishRun();
+      ask(q + 1);
+    });
+  }
+  show(`Question ${q + 1} of ${total}`, h('section', { class: 'card' }, h('p', { class: 'question' }, questions[q]), time, status, err, buttons), video);
+  prepare(); buttons.querySelector('button')?.focus(); say(`Question ${q + 1} of ${total}. ${questions[q]}`);
+}
+
+function finishRun() {
+  const run = current; run.recording = false; stopCamera(); const bar = h('progress', { max: run.items.length, value: 0, 'aria-label': 'Answers processed' }), note = h('p', { role: 'status' }), bad = h('div');
+  show('Preparing your feedback', h('section', { class: 'card' }, h('p', {}, 'Keep this tab open. Two minutes of speech can take a minute or more on some computers.'), bar, note, bad));
+  const upd = () => {
+    if (!bar.isConnected) return; const done = run.items.filter(i => i.status === 'saved').length, failed = run.items.filter(i => i.status === 'failed'); bar.value = done; note.textContent = `${done} of ${run.items.length} answers processed.`;
+    bad.replaceChildren(...failed.map(i => h('div', {}, h('p', { class: 'error' }, `Question ${i.q + 1}: ${i.error}`), h('button', { onclick: () => { process(i); upd(); } }, 'Try again'), ' ', h('button', { onclick: () => { run.items.splice(run.items.indexOf(i), 1); upd(); } }, 'Skip this answer'))));
+    if (!run.items.length) return home(); if (done === run.items.length) results(run.id);
+  }; run.onchange = upd; upd();
+}
+
+const scoreRow = (k, s, reason) => h('tr', {}, h('th', { scope: 'row' }, LABEL[k]), h('td', {}, s === null ? 'Not scored' : `${s} out of 5`), h('td', {}, reason));
+function attemptView(a, refresh) {
+  const err = errorLine(), out = [];
+  out.push(h('p', {}, h('strong', {}, overallText(a.score, deliveryMean(a.delivery))), a.disputed && ' (left out of the overall score: transcript flagged)'));
+  if (videos.has(a.id)) out.push(h('video', { src: videos.get(a.id), controls: true, 'aria-label': `Your recording, attempt ${a.attempt}` }));
+  const msg = { pending: 'Feedback is on its way…', failed: 'Feedback failed.', unavailable: DEMO ? 'This demo has no AI, so structure, clarity and relevance are not scored.' : 'AI feedback is not connected, so content is not scored.', limit: 'You have reached today\'s feedback limit.' }[a.status];
+  if (msg) out.push(h('p', { role: 'status' }, msg, ' ', !DEMO && ['failed', 'unavailable', 'limit'].includes(a.status) && h('button', { onclick: act(err, async () => { await api('POST', `/attempts/${a.id}/feedback`); refresh(); }) }, 'Try feedback again')));
+  const rows = []; if (a.feedback) CONTENT.forEach(k => rows.push(scoreRow(k, a.feedback[k].score, a.feedback[k].reason))); if (a.delivery) DELIVERY.forEach(k => rows.push(scoreRow(k, a.delivery[k].score, a.delivery[k].reason)));
+  if (rows.length) out.push(h('div', { class: 'table', tabIndex: 0, role: 'region', 'aria-label': 'Scores' }, h('table', {}, h('thead', {}, h('tr', {}, ['Area', 'Score', 'Why'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, rows))));
+  if (a.feedback) for (const k of CONTENT) { const f = a.feedback[k]; out.push(h('h4', {}, LABEL[k])); for (const [t, p] of [['What worked', f.strength], ['What to fix', f.fix]]) out.push(h('p', {}, h('strong', {}, t + ': '), p.text), p.quote && h('blockquote', {}, `“${p.quote}”`)); }
+  out.push(h('h4', {}, 'Transcript'), h('p', { class: 'transcript' }, a.transcript), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.disputed, onchange: async e => { try { await api('POST', `/attempts/${a.id}/disputed`, { disputed: e.target.checked }); refresh(); } catch (x) { e.target.checked = !e.target.checked; err.textContent = x.message; } } }), 'This transcript looks wrong. Leave this answer out of the overall score.'), err);
+  return h('section', {}, h('h3', {}, `Attempt ${a.attempt}`), out.flat().filter(Boolean));
+}
+let pollFor = 0;
+async function results(id) {
+  goTo(`run/${id}`); const mine = ++pollFor; let run; try { run = await api('GET', `/runs/${id}`); } catch (e) { return show('Interview', h('p', { class: 'error' }, e.message)); }
+  const here = current?.id === +id, err = errorLine(), body = h('div');
+  const overall = h('div'), opened = new Set(), shown = new Map();
+  const draw = () => {
+    const firsts = run.attempts.filter(a => a.attempt === 1).length;
+    overall.replaceChildren(...[h('p', { class: 'big' }, overallText(run.score, run.deliveryScore)), h('p', {}, `Average of your first attempts. ${firsts} of ${run.planned} questions answered.`), run.score === null && h('p', {}, DEMO ? 'This demo cannot judge what you said, so this covers only length, pace and pauses.' : 'There is no overall score until an answer has AI feedback. Delivery alone is 30% of it.'), here && current.fillerProblem && h('p', { class: 'error' }, 'Filler detection did not work, so fillers were not scored.')].filter(Boolean));
+    for (let q = 0; q < run.planned; q++) {
+      const list = run.attempts.filter(a => a.q === q); if (!list.length) continue; let s = shown.get(q);
+      const key = JSON.stringify(list); if (s?.key === key) continue;
+      const card = h('section', { class: 'card' }, h('h2', {}, `${q + 1}. ${list[0].question}`), list.length > 1 && h('p', {}, 'Compare attempts: ', list.map(a => `attempt ${a.attempt}: ${overallText(a.score, deliveryMean(a.delivery))}`).join('; '), '.'), list.map(a => attemptView(a, refresh)), here && h('div', { class: 'row' }, h('button', { onclick: act(err, () => again(q)) }, `Try question ${q + 1} again`)));
+      if (s) s.card.replaceWith(card); else body.append(card); shown.set(q, { key, card });
+    }
+  };
+  const refresh = async () => { const had = run; try { run = await api('GET', `/runs/${id}`); } catch { run = had; } if (mine === pollFor && overall.isConnected) { draw(); poll(); } };
+  let t; const poll = () => { clearTimeout(t); if (run.attempts.some(a => a.status === 'pending')) t = setTimeout(refresh, 3000); };
+  const again = async q => { try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); } catch { throw new Error('Could not open the camera and microphone. Allow both, then try again.'); } ask(q, true); };
+  show('Your feedback', h('section', { class: 'card' }, overall), here ? null : h('p', { class: 'muted' }, 'Videos are not saved, so you can only replay and retry during the session you recorded in.'), err, body,
+    h('div', { class: 'row' }, h('button', { onclick: () => { location.hash = 'home'; } }, 'Back to home'), h('button', { class: 'danger', onclick: act(err, async () => { if (!confirm('Delete this interview, its transcripts and scores? This cannot be undone.')) return; await api('DELETE', `/runs/${id}`); if (here) { current = null; dropVideos(); } location.hash = 'home'; }) }, 'Delete this interview')));
+  draw(); poll();
+}
+function scores() {
+  const tbl = (keys, cap) => h('div', { class: 'table', tabIndex: 0, role: 'region', 'aria-label': cap }, h('table', {}, h('caption', {}, cap), h('thead', {}, h('tr', {}, ['', '1', '3', '5'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, keys.map(k => h('tr', {}, h('th', { scope: 'row' }, LABEL[k]), RUBRIC[k].map(t => h('td', {}, t)))))));
+  show('How scores work', h('section', { class: 'card' }, DEMO && h('p', {}, h('strong', {}, 'This demo scores delivery only, and not fillers. The rest describes the full version.')), h('p', {}, 'Content is judged by an AI from your transcript and is 70% of an answer\'s score. Delivery is measured by fixed rules and is 30%, or nothing if you turn it off. Scores of 2 and 4 fall between. Your overall score averages first attempts.'), tbl(CONTENT, 'Content'), h('h2', {}, 'What limits a content score'), h('p', {}, 'The AI must quote evidence from your answer, and the app checks the quote is really there. Missing evidence limits the score, whatever the AI suggests:'), h('ul', {}, ['Questions about a past time: no mention of what you did yourself limits Structure and Relevance to 2. No clear result limits them to 3.', 'Strength, weakness and similar questions: no real example limits all three to 3.', 'Questions about your reasons, background or plans: no specific detail limits all three to 2.', 'An answer that misses the question scores 1 for all three. The whole answer is then limited to 2, or to 3 if Relevance is 2, however well it was delivered.'].map(x => h('li', {}, x))), tbl(DELIVERY, 'Delivery'), h('p', {}, 'The delivery ranges are starting assumptions, not proven standards. Transcription and filler detection make mistakes, and can be less accurate for some accents and speech differences. Nothing here judges your face, tone or volume, or predicts whether you would be hired.')));
+}
+function account() {
+  const err = errorLine(), pw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  if (DEMO) return show('Your data', h('section', { class: 'card' }, h('p', {}, 'Your interviews are saved only in this browser.'), err, h('button', { class: 'danger', onclick: act(err, async () => { if (!confirm('Delete every saved interview from this browser? This cannot be undone.')) return; await api('DELETE', '/all'); current = null; dropVideos(); location.hash = 'home'; }) }, 'Delete all my interviews')));
+  show('Account', h('form', { class: 'card', onsubmit: act(err, async () => { if (!confirm('Delete your account and everything saved in it? This cannot be undone.')) return; await api('DELETE', '/account', { password: pw.value }); me.user = null; current = null; stopCamera(); dropVideos(); goTo('home'); route(); }) }, h('p', {}, `Signed in as ${me.user}.`), h('h2', {}, 'Delete account'), h('p', {}, 'Deletes your account, interviews, transcripts and scores.'), h('label', {}, 'Password', pw), err, h('button', { class: 'danger', type: 'submit' }, 'Delete my account')));
+}
+function route() {
+  const p = location.hash.slice(1); nav();
+  if (p === 'scores') return scores(); if (p === 'privacy') return show('Privacy', h('section', { class: 'card' }, privacyList()));
+  if (!me.user) return signIn(); if (p === 'interview' && current) return; if (p === 'interview') { location.hash = 'home'; return; }
+  const m = /^run\/(\d+)$/.exec(p); if (m) return results(+m[1]); if (p === 'account') return account();
+  home();
+}
+let last = location.hash;
+// Set the address without triggering a page load: the caller draws the page itself.
+function goTo(p) { if (location.hash !== '#' + p) history.pushState(null, '', '#' + p); last = location.hash; }
+document.querySelector('.skip').addEventListener('click', e => { e.preventDefault(); $main.focus(); });
+document.addEventListener('click', e => { const a = e.target.closest?.('a[href="#home"]'); if (a && location.hash === '#home' && !current?.recording) { stopCamera(); route(); } });
+addEventListener('hashchange', () => {
+  if (location.hash === last) return; const p = location.hash.slice(1), leaving = current?.recording && p !== 'interview';
+  if (leaving && !confirm('Leave this interview? The answer you are on will be lost.')) { history.replaceState(null, '', last || '#interview'); return; }
+  last = location.hash; if (leaving) { current.recording = false; stopCamera(); } stopCamera(); route();
+});
+try { me = await api('GET', '/me'); route(); } catch (e) { show('InterviewMirror', h('p', { class: 'error' }, e.message)); }
