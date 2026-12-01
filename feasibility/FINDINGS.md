@@ -98,3 +98,9 @@ Problems: a no-result answer scored 4; the fluent off-topic answer scored 1 then
 | Strong answer with mishearings | Marked lower (3.0). May be unfair to people the transcription hears badly |
 
 **Not done:** comparison with human markers, rerun of the round 1 strong answers on the final prompt, real speech. One go each is too few to call stable. About 1,800 tokens an answer, so roughly 110 answers a day for all users if the listed limits apply.
+
+## Test 4: live backend (1 December 2026)
+
+Supabase accounts, database and feedback function, tested from outside with two throwaway accounts (since deleted) and fictional text: 42 of 42 checks passed. Covered: signed-out access, reading and changing another user's data, forging scores, bypassing limits, size limits, real AI feedback (about 2 s), and account deletion. The signed-in journey passed in Edge against a stand-in backend.
+
+Not tested: reaching the daily limits for real, sustained abuse, and a real webcam run on the live site.

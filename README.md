@@ -2,15 +2,15 @@
 
 Practise one-way recorded video interviews. Answer common questions on camera against a timer, then see what to fix in each answer and try again. Built for a product hackday. All sample content is fictional or public.
 
-**Demo:** https://jogindersingh149.github.io/ai-product-hackday/
+**Live site:** https://jogindersingh149.github.io/ai-product-hackday/
 
-| | Demo (GitHub Pages) | Full version (run locally) |
+| | Live site (GitHub Pages) | Run locally |
 |---|---|---|
 | Recording, timers, replay, retries, transcript | Yes | Yes |
 | Length, pace and pause scores | Yes | Yes |
-| Filler-word score | No: needs a licence key on a live site | Yes |
-| AI feedback on structure, clarity and relevance | No: a key cannot be kept secret there | Yes, with your own Groq key |
-| Accounts and saved history | Saved in your browser only | Yes |
+| AI feedback on structure, clarity and relevance | Yes, signed in (20 answers a day each, 100 in total) | Yes, with your own Groq key |
+| Accounts and saved history | Yes (Supabase), or try it without an account | Yes |
+| Filler-word score | Not yet: needs a licence key on a live site | Yes |
 
 Use made-up answers. Scores can be wrong and do not predict whether you would be hired.
 
@@ -22,7 +22,11 @@ Needs Node 24 or later.
 2. Optional, for AI feedback: create `.env` containing `GROQ_API_KEY=your-key`. Git ignores it.
 3. `npm start`, then open http://localhost:8770
 
-Run the tests with `npm test`. Build the demo with `npm run build:pages`.
+Run the tests with `npm test`. Build the live site with `npm run build:pages`.
+
+## Live site backend
+
+`supabase/setup.sql` creates the tables and row rules. `npm run build:function` joins the app's scoring rules into `supabase/functions/feedback/index.ts`, which holds the Groq key as a Supabase secret named `GROQ_API_KEY`. Deploy it with "Verify JWT" off: the function checks sign-in itself. The project URL and publishable key in `app/public/cloud-config.js` are public by design.
 
 ## How content is scored
 
