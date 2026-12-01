@@ -1,5 +1,6 @@
 import { questions, comingSoon } from './questions.js';
 import { CONTENT, DELIVERY, LABEL, RUBRIC } from './scoring.js';
+import { topFix } from './priority.js';
 import { deliveryMean } from './scoring.js';
 import { RATE, isSilent, speech } from './audio.js';
 
@@ -10,7 +11,7 @@ const videos = new Map(); // attempt id -> local video URL; never uploaded, gone
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) { if (v === false || v == null) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); }
-  e.append(...kids.flat(4).filter(x => x != null && x !== false)); return e;
+  e.append(...kids.flat(Infinity).filter(x => x != null && x !== false)); return e;
 }
 const say = t => { $live.textContent = ''; setTimeout(() => { $live.textContent = t; }, 50); };
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -20,7 +21,7 @@ const PAGES = document.documentElement.dataset.mode === 'pages'; // the GitHub P
 let DEMO = PAGES && sessionStorage.getItem('im_demo') === '1'; // no account: nothing leaves the browser, and no AI
 // Colour always comes with a word: 4 and up is good, 3 is improve, below 3 is review.
 const band = n => { const v = Math.round(n * 10) / 10; return v >= 4 ? ['good', 'Good'] : v >= 3 ? ['mid', 'Improve'] : ['bad', 'Review']; };
-const pill = (n, text, big) => { const [c, word] = n == null ? ['none', ''] : band(n); return h('span', { class: `pill ${c}${big ? ' big' : ''}` }, text + (word && ` · ${word}`)); };
+const pill = (n, text, big) => { const [c, word] = n == null ? ['none', ''] : band(n); return h('span', { class: `score${big ? ' big' : ''}` }, word ? [h('b', {}, text), ' ', h('span', { class: `pill ${c}` }, word)] : h('span', { class: 'pill none' }, text)); };
 const overallPill = (score, del, big) => pill(score ?? del, overallText(score, del).replace(' out of 5', '/5'), big);
 const overallText = (score, del) => score !== null ? one(score) : del !== null && del !== undefined ? `Delivery only: ${one(del)}` : 'Not scored';
 async function api(method, path, data) {
@@ -179,21 +180,17 @@ function finishRun() {
   }; run.onchange = upd; upd();
 }
 
-const first = t => t.split(/(?<=[.!?])\s+(?=[A-Z])/)[0];
-// A content reason keeps its limit, if it has one: that is what held the score down.
-const brief = t => { const m = / Limited to (\d) because (.+)$/.exec(t); return m ? `Limited to ${m[1]}: ${m[2]}` : first(t); };
-const scoreRow = (k, s, reason, fix) => h('li', {}, h('div', { class: 'score-head' }, h('strong', {}, LABEL[k]), pill(s, s === null ? 'Not scored' : `${s}/5`)), s !== null && h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { class: `${band(s)[0]} w${s}` })), h('p', {}, reason), fix && h('p', {}, h('strong', {}, 'Fix: '), first(fix)));
-function attemptView(a, refresh, opened) {
-  const err = errorLine(), out = [];
-  out.push(h('div', { class: 'score-head' }, h('h3', {}, `Attempt ${a.attempt}`), overallPill(a.score, deliveryMean(a.delivery))), a.disputed && h('p', { class: 'muted' }, 'Not counted: transcript flagged.'));
-  if (videos.has(a.id)) out.push(h('video', { src: videos.get(a.id), controls: true, 'aria-label': `Your recording, attempt ${a.attempt}` }));
+const scoreRow = (k, s) => h('li', {}, h('div', { class: 'score-head' }, h('span', {}, LABEL[k]), pill(s, s === null ? 'Not scored' : `${s}/5`)));
+const fold = (opened, key, name, ...kids) => h('details', { open: opened.has(key), ontoggle: e => { e.target.open ? opened.add(key) : opened.delete(key); } }, h('summary', {}, name), kids);
+// One fix is shown. Every score, the transcript and the replay sit behind Details.
+function attemptView(a, refresh, opened, label) {
+  const err = errorLine(), out = [], fix = topFix(a.feedback, a.delivery), anyScore = a.feedback || deliveryMean(a.delivery) !== null;
+  out.push(h('div', { class: 'score-head' }, h('h3', {}, label), overallPill(a.score, deliveryMean(a.delivery))), a.disputed && h('p', { class: 'muted' }, 'Not counted: transcript flagged.'));
   const msg = { pending: 'Feedback is on its way…', failed: 'Feedback failed.', unavailable: DEMO ? 'Content not scored without an account.' : 'AI feedback unavailable. Content not scored.', limit: 'You have reached today\'s feedback limit.' }[a.status];
   if (msg) out.push(h('p', { role: 'status' }, msg, ' ', !DEMO && ['failed', 'unavailable', 'limit'].includes(a.status) && h('button', { onclick: act(err, async () => { await api('POST', `/attempts/${a.id}/feedback`); refresh(); }) }, 'Try feedback again')));
-  const rows = []; if (a.feedback) CONTENT.forEach(k => rows.push(scoreRow(k, a.feedback[k].score, brief(a.feedback[k].reason), a.feedback[k].fix.text))); if (a.delivery) DELIVERY.forEach(k => rows.push(scoreRow(k, a.delivery[k].score, a.delivery[k].reason)));
-  if (rows.length) out.push(h('ul', { class: 'scores' }, rows));
-  const fold = (name, ...kids) => { const key = `${a.id} ${name}`; return h('details', { open: opened.has(key), ontoggle: e => { e.target.open ? opened.add(key) : opened.delete(key); } }, h('summary', {}, name), kids); };
-  if (a.feedback) out.push(fold('Full feedback', CONTENT.map(k => { const f = a.feedback[k]; return [h('h4', {}, LABEL[k]), h('p', {}, f.reason), [['What worked', f.strength], ['What to fix', f.fix]].map(([t, p]) => [h('p', {}, h('strong', {}, `${t}: `), p.text), p.quote && h('blockquote', {}, `“${p.quote}”`)])]; })));
-  out.push(fold('Transcript', h('p', { class: 'transcript' }, a.transcript), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.disputed, onchange: async e => { try { await api('POST', `/attempts/${a.id}/disputed`, { disputed: e.target.checked }); refresh(); } catch (x) { e.target.checked = !e.target.checked; err.textContent = x.message; } } }), 'Transcript is wrong: leave this answer out of my overall score.')), err);
+  if (a.status !== 'pending') { if (fix) { const c = band(fix.score)[0]; out.push(h('div', { class: `top ${c}` }, h('p', {}, h('strong', {}, `${fix.score >= 4 ? 'Polish' : 'Fix first'}: ${LABEL[fix.k].toLowerCase()}`)), h('p', {}, fix.text))); } else if (anyScore) out.push(h('div', { class: 'top good' }, h('p', {}, h('strong', {}, a.feedback ? 'Strong answer. Nothing to fix.' : 'Strong delivery. Nothing to fix.')))); }
+  const rows = []; if (a.feedback) CONTENT.forEach(k => rows.push(scoreRow(k, a.feedback[k].score))); if (a.delivery) DELIVERY.forEach(k => a.delivery[k].score !== null && rows.push(scoreRow(k, a.delivery[k].score)));
+  out.push(err, fold(opened, `${a.id}`, 'Details', videos.has(a.id) && h('video', { src: videos.get(a.id), controls: true, 'aria-label': `Your recording, attempt ${a.attempt}` }), rows.length > 0 && h('ul', { class: 'scores' }, rows), h('h4', {}, 'Transcript'), h('p', { class: 'transcript' }, a.transcript), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.disputed, onchange: async e => { try { await api('POST', `/attempts/${a.id}/disputed`, { disputed: e.target.checked }); refresh(); } catch (x) { e.target.checked = !e.target.checked; err.textContent = x.message; } } }), 'Transcript is wrong: leave this answer out of my overall score.')));
   return h('section', {}, out.flat().filter(Boolean));
 }
 let pollFor = 0;
@@ -207,14 +204,14 @@ async function results(id) {
     for (let q = 0; q < run.planned; q++) {
       const list = run.attempts.filter(a => a.q === q); if (!list.length) continue; let s = shown.get(q);
       const key = JSON.stringify(list); if (s?.key === key) continue;
-      const card = h('section', { class: 'card' }, h('h2', {}, `${q + 1}. ${list[0].question}`), list.length > 1 && h('p', {}, 'Compare attempts: ', list.map(a => `attempt ${a.attempt}: ${overallText(a.score, deliveryMean(a.delivery))}`).join('; ')), list.map(a => attemptView(a, refresh, opened)), here && h('div', { class: 'row' }, h('button', { onclick: act(err, () => again(q)) }, `Try question ${q + 1} again`)));
+      const card = h('section', { class: 'card' }, h('h2', {}, `${q + 1}. ${list[0].question}`), attemptView(list.at(-1), refresh, opened, list.length > 1 ? `Attempt ${list.at(-1).attempt}` : 'Score'), list.length > 1 && fold(opened, `q${q}`, 'Earlier attempts', list.slice(0, -1).reverse().map(a => attemptView(a, refresh, opened, `Attempt ${a.attempt}`))), here && h('div', { class: 'row' }, h('button', { onclick: act(err, () => again(q)) }, `Try question ${q + 1} again`)));
       if (s) s.card.replaceWith(card); else body.append(card); shown.set(q, { key, card });
     }
   };
   const refresh = async () => { const had = run; try { run = await api('GET', `/runs/${id}`); } catch { run = had; } if (mine === pollFor && overall.isConnected) { draw(); poll(); } };
   let t; const poll = () => { clearTimeout(t); if (run.attempts.some(a => a.status === 'pending')) t = setTimeout(refresh, 3000); };
   const again = async q => { try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); } catch { throw new Error('Could not open the camera and microphone. Allow both, then try again.'); } ask(q, true); };
-  show('Your feedback', h('section', { class: 'card' }, overall), here ? null : h('p', { class: 'muted' }, 'Videos are not saved. Replay and retry work only in the original session.'), err, body,
+  show('Your feedback', h('section', { class: 'card overall' }, overall), here ? null : h('p', { class: 'muted' }, 'Videos are not saved. Replay and retry work only in the original session.'), err, body,
     h('div', { class: 'row' }, h('button', { onclick: () => { location.hash = 'home'; } }, 'Back to home'), h('button', { class: 'danger', onclick: act(err, async () => { if (!confirm('Delete this interview, its transcripts and scores? This cannot be undone.')) return; await api('DELETE', `/runs/${id}`); if (here) { current = null; dropVideos(); } location.hash = 'home'; }) }, 'Delete this interview')));
   draw(); poll();
 }
