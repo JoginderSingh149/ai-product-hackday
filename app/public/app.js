@@ -17,11 +17,35 @@ const say = t => { $live.textContent = ''; setTimeout(() => { $live.textContent 
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const one = n => n === null ? 'Not scored' : `${(Math.round(n * 10) / 10).toFixed(1)} out of 5`;
 function svg(body, attrs = {}) { const t = document.createElement('template'); t.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`; const e = t.content.firstChild; for (const [k, v] of Object.entries({ class: 'i', ...attrs })) e.setAttribute(k, v); return e; } // fixed markup only, never user text
-const ICON = { chev: '<path d="m6 9 6 6 6-6"/>', go: '<path d="M5 12h14m-6-6 6 6-6 6"/>', user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 4-6 8-6s7 1 8 6"/>', gear: '<path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', redo: '<path d="M4 12a8 8 0 1 0 3-6.2M4 4v5h5"/>', vol: '<path d="M4 9v6h4l5 4V5L8 9zm12 0c1.5 2 1.5 4 0 6m3-9c3 4 3 8 0 12"/>' };
+const ICON = { info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/>', chev: '<path d="m6 9 6 6 6-6"/>', go: '<path d="M5 12h14m-6-6 6 6-6 6"/>', user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 4-6 8-6s7 1 8 6"/>', gear: '<path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', redo: '<path d="M4 12a8 8 0 1 0 3-6.2M4 4v5h5"/>', vol: '<path d="M4 9v6h4l5 4V5L8 9zm12 0c1.5 2 1.5 4 0 6m3-9c3 4 3 8 0 12"/>' };
 const icon = n => svg(ICON[n]), chev = () => svg(ICON.chev, { class: 'i chev' });
 const more = (name, ...kids) => h('details', { class: 'more' }, h('summary', {}, name, chev()), kids);
+// What each score means and how it is worked out. Keep in step with scoring.js and feedback.mjs.
+const ABOUT = {
+  structure: 'Opening, your actions, then a result. Scored 1–5 by AI from your transcript; missing evidence limits it.',
+  clarity: 'Specific and concise. Scored 1–5 by AI from your transcript; missing detail limits it.',
+  relevance: 'Answers the question asked. Scored 1–5 by AI; 1 or 2 limits the whole answer.',
+  length: 'Time from your first word to your last. 1:00 to 2:15 scores 5; under 0:15 scores 1.',
+  pace: 'Words per minute. 120 to 160 scores 5; under 75 or over 210 scores 1.',
+  pauses: 'Silences of 2 seconds or more. None scores 5; over 3 a minute scores 1.',
+  fillers: 'Ums and uhs per minute. Up to 1 scores 5; over 8 scores 1.',
+};
+// One shared tooltip, kept on screen. Opens on hover, focus or tap; Escape closes it.
+const $tip = h('div', { id: 'tip', role: 'tooltip', hidden: true }); document.body.append($tip);
+let tipFor = null, tipTimer;
+function hideTip() { clearTimeout(tipTimer); tipFor?.removeAttribute('aria-describedby'); tipFor = null; $tip.hidden = true; }
+function showTip(b, text) {
+  if (tipFor && tipFor !== b) hideTip(); clearTimeout(tipTimer); tipFor = b; $tip.textContent = text; $tip.hidden = false; b.setAttribute('aria-describedby', 'tip');
+  const r = b.getBoundingClientRect(), t = $tip.getBoundingClientRect(), W = document.documentElement.clientWidth;
+  $tip.style.left = `${Math.max(12, Math.min(r.left + r.width / 2 - t.width / 2, W - t.width - 12))}px`; $tip.style.top = `${r.top - t.height - 6 < 8 ? r.bottom + 6 : r.top - t.height - 6}px`;
+}
+const hideSoon = () => { clearTimeout(tipTimer); tipTimer = setTimeout(hideTip, 150); };
+$tip.addEventListener('pointerenter', () => clearTimeout(tipTimer)); $tip.addEventListener('pointerleave', hideSoon);
+addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); }); addEventListener('scroll', hideTip, true); addEventListener('resize', hideTip); addEventListener('hashchange', hideTip);
+document.addEventListener('click', e => { if (!e.target.closest?.('.info')) hideTip(); });
+function info(name, text) { const b = h('button', { type: 'button', class: 'info', 'aria-label': `About ${name.toLowerCase()}` }, icon('info')), open = () => showTip(b, text); b.addEventListener('pointerenter', open); b.addEventListener('pointerleave', hideSoon); b.addEventListener('focus', open); b.addEventListener('blur', hideTip); b.addEventListener('click', open); return b; }
 const hidden = new Set(['New mock interview']); // pages whose heading is spoken, not seen
-function show(title, ...kids) { const t = h('h1', { tabIndex: -1, class: hidden.has(title) || /^Question \d/.test(title) ? 'sr' : '' }, title); $main.replaceChildren(t, ...kids.flat().filter(Boolean)); document.title = `${title} - InterviewMirror`; t.focus(); scrollTo(0, 0); }
+function show(title, ...kids) { const t = h('h1', { tabIndex: -1, class: hidden.has(title) || /^Question \d/.test(title) ? 'sr' : '' }, title); $main.replaceChildren(t, ...kids.flat().filter(Boolean)); hideTip(); document.title = `${title} - InterviewMirror`; t.focus(); scrollTo(0, 0); }
 const PAGES = document.documentElement.dataset.mode === 'pages'; // the GitHub Pages build: Supabase instead of the local server
 let DEMO = PAGES && sessionStorage.getItem('im_demo') === '1'; // no account: nothing leaves the browser, and no AI
 // Colour always comes with a word: 4 and up is good, 3 is improve, below 3 is review.
@@ -190,10 +214,21 @@ function finishRun() {
   }; run.onchange = upd; upd();
 }
 
-const scoreRow = (k, s) => h('li', {}, h('span', {}, LABEL[k], h('b', {}, `${s}/5`)), h('div', { class: 'bar' }, h('i', { class: `${band(s)[0]} w${s}` })));
+const scoreRow = (k, s) => h('li', {}, h('span', {}, h('span', { class: 'name' }, LABEL[k], info(LABEL[k], ABOUT[k])), h('b', {}, `${s}/5`)), h('div', { class: 'bar' }, h('i', { class: `${band(s)[0]} w${s}` })));
 const fold = (opened, key, name, ...kids) => h('details', { class: 'more', open: opened.has(key), ontoggle: e => { e.target.open ? opened.add(key) : opened.delete(key); } }, h('summary', {}, name, chev()), kids);
+// The overview: averages over the same answers the overall score uses (first attempts, not flagged).
+function summary(run) {
+  const list = run.attempts.filter(a => a.attempt === 1 && !a.disputed), mean = l => l.length ? l.reduce((x, y) => x + y, 0) / l.length : null;
+  const of = (k, from) => mean(list.map(a => a[from]?.[k]?.score).filter(x => x != null));
+  const all = [...CONTENT.map(k => [k, of(k, 'feedback')]), ...DELIVERY.map(k => [k, of(k, 'delivery')])].filter(x => x[1] !== null);
+  const content = mean(list.filter(a => a.feedback).map(a => mean(CONTENT.map(k => a.feedback[k].score)))), del = mean(list.map(a => deliveryMean(a.delivery)).filter(x => x !== null));
+  const best = all.reduce((a, b) => !a || b[1] > a[1] ? b : a, null), worst = all.reduce((a, b) => !a || b[1] < a[1] ? b : a, null);
+  const row = (name, tip, n, label) => h('div', {}, h('dt', {}, h('span', { class: 'name' }, name, tip && info(name, tip))), h('dd', {}, label && h('span', {}, label), overallPill(n)));
+  return h('dl', { class: 'facts' }, [content !== null && row('Content', `Average of structure, clarity and relevance. ${run.delivery ? '70% of each answer\'s score when delivery is scored.' : 'The whole score, as delivery is off.'}`, content), del !== null && row('Delivery', `Average of your delivery scores. ${content !== null ? '30% of each answer\'s score.' : 'Content is not scored yet.'}`, del),
+    best && worst && best[1] > worst[1] && row('Strongest', null, best[1], LABEL[best[0]]), worst && worst[1] < 5 && row('Work on', null, worst[1], LABEL[worst[0]])].filter(Boolean));
+}
 function ring(n, words) { const b = n == null ? null : band(n); return h('div', { class: `ring ${b?.[0] ?? ''}`, role: 'img', 'aria-label': n == null ? 'Not scored' : `${words}: ${one(n)}, ${b[1]}` }, svg(`<circle cx="50" cy="50" r="43"/>${n == null ? '' : `<circle class="val" cx="50" cy="50" r="43" pathLength="100" stroke-dasharray="${+n * 20} 100"/>`}`, { viewBox: '0 0 100 100', class: '' }), h('div', {}, h('b', {}, n == null ? '–' : (Math.round(n * 10) / 10).toFixed(1)), h('span', {}, b ? b[1] : 'Not scored'))); }
-// One fix is shown. Every score, the transcript and the replay sit behind Details.
+// One fix is shown, then every score. The transcript is folded.
 function attemptView(a, refresh, opened, label, latest, retry) {
   const err = errorLine(), out = [], fix = topFix(a.feedback, a.delivery), anyScore = a.feedback || deliveryMean(a.delivery) !== null;
   out.push(!latest && h('div', { class: 'score-head' }, h('h3', {}, label), overallPill(a.score, deliveryMean(a.delivery))), a.disputed && h('p', { class: 'muted' }, 'Not counted: transcript flagged.'));
@@ -201,7 +236,8 @@ function attemptView(a, refresh, opened, label, latest, retry) {
   if (msg) out.push(h('p', { role: 'status' }, msg, ' ', !DEMO && ['failed', 'unavailable', 'limit'].includes(a.status) && h('button', { onclick: act(err, async () => { await api('POST', `/attempts/${a.id}/feedback`); refresh(); }) }, 'Try feedback again')));
   if (a.status !== 'pending') { if (fix) { const c = band(fix.score)[0]; out.push(h('div', { class: `top ${c}` }, h('p', {}, h('strong', {}, `${fix.score >= 4 ? 'Polish' : 'Fix first'}: ${LABEL[fix.k].toLowerCase()}`)), h('p', {}, fix.text))); } else if (anyScore) out.push(h('div', { class: 'top good' }, h('p', {}, h('strong', {}, a.feedback ? 'Strong answer. Nothing to fix.' : 'Strong delivery. Nothing to fix.')))); }
   const rows = []; if (a.feedback) CONTENT.forEach(k => rows.push(scoreRow(k, a.feedback[k].score))); if (a.delivery) DELIVERY.forEach(k => a.delivery[k].score !== null && rows.push(scoreRow(k, a.delivery[k].score)));
-  out.push(err, retry, fold(opened, `${a.id}`, 'Details', !latest && videos.has(a.id) && h('video', { src: videos.get(a.id), controls: true, 'aria-label': `Your recording, attempt ${a.attempt}` }), rows.length > 0 && h('ul', { class: 'scores' }, rows), fold(opened, `t${a.id}`, 'Transcript', h('p', { class: 'transcript' }, a.transcript)), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.disputed, onchange: async e => { try { await api('POST', `/attempts/${a.id}/disputed`, { disputed: e.target.checked }); refresh(); } catch (x) { e.target.checked = !e.target.checked; err.textContent = x.message; } } }), "Transcript is wrong, don't count it")));
+  out.push(rows.length > 0 && h('ul', { class: 'scores' }, rows), err, !latest && videos.has(a.id) && h('video', { src: videos.get(a.id), controls: true, 'aria-label': `Your recording, attempt ${a.attempt}` }), retry,
+    fold(opened, `t${a.id}`, 'Transcript', h('p', { class: 'transcript' }, a.transcript), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.disputed, onchange: async e => { try { await api('POST', `/attempts/${a.id}/disputed`, { disputed: e.target.checked }); refresh(); } catch (x) { e.target.checked = !e.target.checked; err.textContent = x.message; } } }), "Transcript is wrong, don't count it")));
   return h('section', {}, out.flat().filter(Boolean));
 }
 let pollFor = 0;
@@ -216,14 +252,14 @@ async function results(id) {
   };
   const draw = () => {
     const firsts = run.attempts.filter(a => a.attempt === 1).length, n = run.score ?? run.deliveryScore;
-    overall.replaceChildren(...[ring(n, run.score === null ? 'Delivery only' : 'Overall'), h('p', { class: 'muted' }, `${firsts} of ${run.planned} answered${run.attempts.length > firsts ? ' · first attempts' : ''}`), run.score === null && n != null && h('p', { class: 'muted' }, DEMO ? 'Delivery only. Sign in for AI feedback.' : 'Delivery only'), here && current.fillerProblem && h('p', { class: 'error' }, 'Filler detection did not work, so fillers were not scored.')].filter(Boolean));
+    if (tipFor && overall.contains(tipFor)) hideTip(); overall.replaceChildren(...[ring(n, run.score === null ? 'Delivery only' : 'Overall'), summary(run), h('p', { class: 'muted note' }, `${firsts} of ${run.planned} answered${run.attempts.length > firsts ? ' · first attempts' : ''}`), run.score === null && n != null && h('p', { class: 'muted' }, DEMO ? 'Delivery only. Sign in for AI feedback.' : 'Delivery only'), here && current.fillerProblem && h('p', { class: 'error' }, 'Filler detection did not work, so fillers were not scored.')].filter(Boolean));
     for (let q = 0; q < run.planned; q++) {
       const list = run.attempts.filter(a => a.q === q); if (!list.length) continue; let s = shown.get(q);
       if (picked === null) { picked = q; opened.add(`c${q}`); }
       const key = JSON.stringify(list); if (s?.key === key) continue; const a = list.at(-1);
       const card = h('details', { class: 'acc', name: 'answers', open: opened.has(`c${q}`), ontoggle: e => { if (e.target.open) { opened.add(`c${q}`); picked = q; player(); } else opened.delete(`c${q}`); } }, h('summary', {}, h('h2', {}, list[0].question), overallPill(a.score, deliveryMean(a.delivery)), chev()),
         h('div', { class: 'in' }, attemptView(a, refresh, opened, '', true, here && h('div', { class: 'row' }, h('button', { class: 'primary', 'aria-label': `Try question ${q + 1} again`, onclick: act(err, () => again(q)) }, icon('redo'), 'Try again'))), list.length > 1 && fold(opened, `q${q}`, 'Earlier attempts', list.slice(0, -1).reverse().map(x => attemptView(x, refresh, opened, `Attempt ${x.attempt}`)))));
-      if (s) s.card.replaceWith(card); else body.append(card); shown.set(q, { key, card });
+      if (s) { if (tipFor && s.card.contains(tipFor)) hideTip(); s.card.replaceWith(card); } else body.append(card); shown.set(q, { key, card });
     }
     player();
   };
