@@ -16,10 +16,12 @@ const say = t => { $live.textContent = ''; setTimeout(() => { $live.textContent 
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const one = n => n === null ? 'Not scored' : `${(Math.round(n * 10) / 10).toFixed(1)} out of 5`;
 function show(title, ...kids) { const t = h('h1', { tabIndex: -1 }, title); $main.replaceChildren(t, ...kids.flat().filter(Boolean)); document.title = `${title} - InterviewMirror`; t.focus(); scrollTo(0, 0); }
-const DEMO = document.documentElement.dataset.mode === 'demo'; // the GitHub Pages build: no server, no AI
+const PAGES = document.documentElement.dataset.mode === 'pages'; // the GitHub Pages build: Supabase instead of the local server
+let DEMO = PAGES && sessionStorage.getItem('im_demo') === '1'; // no account: nothing leaves the browser, and no AI
 const overallText = (score, del) => score !== null ? one(score) : del !== null && del !== undefined ? `Delivery only: ${one(del)}` : 'Not scored';
 async function api(method, path, data) {
   if (DEMO) return (await import('./local-api.js')).localApi(method, path, data);
+  if (PAGES) return (await import('./cloud-api.js')).cloudApi(method, path, data);
   let r; try { r = await fetch('/api' + path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(data ?? {}) }); } catch { throw new Error('Cannot reach InterviewMirror. Check it is still running.'); }
   const b = await r.json().catch(() => ({})); if (!r.ok) throw new Error(b.error ?? 'Something went wrong.'); return b;
 }
@@ -60,18 +62,19 @@ function process(item) {
 function stopCamera() { stream?.getTracks().forEach(t => t.stop()); stream = null; speechSynthesis?.cancel(); }
 function dropVideos() { for (const u of videos.values()) URL.revokeObjectURL(u); videos.clear(); }
 function nav() {
-  $nav.replaceChildren(...(me.user ? [h('a', { href: '#home' }, 'Home'), h('a', { href: '#account' }, DEMO ? 'Your data' : 'Account'), !DEMO && h('button', { onclick: async () => { if (busy() && !confirm('Your interview is still being processed and will be lost. Sign out?')) return; try { await api('POST', '/logout'); } catch (e) { return alert(e.message); } me.user = null; current = null; stopCamera(); dropVideos(); goTo('home'); route(); } }, 'Sign out')].filter(Boolean) : []));
+  $nav.replaceChildren(...(me.user ? [h('a', { href: '#home' }, 'Home'), h('a', { href: '#account' }, DEMO ? 'Your data' : 'Account'), DEMO && h('button', { onclick: async () => { if (busy() && !confirm('Your interview is still being processed and will be lost. Leave?')) return; sessionStorage.removeItem('im_demo'); DEMO = false; current = null; stopCamera(); dropVideos(); try { me = await api('GET', '/me'); } catch { me = { user: null, ai: true }; } goTo('home'); route(); } }, 'Sign in'), !DEMO && h('button', { onclick: async () => { if (busy() && !confirm('Your interview is still being processed and will be lost. Sign out?')) return; try { await api('POST', '/logout'); } catch (e) { return alert(e.message); } me.user = null; current = null; stopCamera(); dropVideos(); goTo('home'); route(); } }, 'Sign out')].filter(Boolean) : []));
 }
 const busy = () => !!current && (current.recording || current.items.some(i => i.status !== 'saved'));
 addEventListener('beforeunload', e => { if (busy()) e.preventDefault(); });
 
 function signIn() {
-  const err = errorLine(), name = h('input', { autocomplete: 'username', required: true, name: 'username' }), pw = h('input', { type: 'password', required: true, name: 'password', autocomplete: 'current-password' });
+  const err = errorLine(), name = h('input', { autocomplete: 'username', required: true, name: 'username', type: PAGES ? 'email' : 'text' }), pw = h('input', { type: 'password', required: true, name: 'password', autocomplete: 'current-password' });
   const go = path => act(err, async () => { await api('POST', path, { name: name.value, password: pw.value }); me = await api('GET', '/me'); route(); });
   show('Practise a video interview', h('p', {}, 'Answer common interview questions on camera. Then see what to fix in each answer, and try again.'),
-    h('form', { class: 'card', onsubmit: go('/login') }, h('h2', {}, 'Sign in or create an account'), h('label', {}, 'Username', name), h('label', {}, 'Password (at least 10 characters)', pw),
-      h('p', { class: 'muted' }, 'No email is needed. That also means a forgotten password cannot be reset, so keep it safe.'), err,
-      h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'Sign in'), h('button', { type: 'button', onclick: go('/signup') }, 'Create account'))));
+    h('form', { class: 'card', onsubmit: go('/login') }, h('h2', {}, 'Sign in or create an account'), h('label', {}, PAGES ? 'Email' : 'Username', name), h('label', {}, 'Password (at least 10 characters)', pw),
+      h('p', { class: 'muted' }, PAGES ? ['Your email is used only to sign in. It is not checked, and a forgotten password cannot be reset yet. Use a password you use nowhere else. Interview transcripts are saved online to your account: see ', h('a', { href: '#privacy' }, 'Privacy'), '.'] : 'No email is needed. That also means a forgotten password cannot be reset, so keep it safe.'), err,
+      h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'Sign in'), h('button', { type: 'button', onclick: go('/signup') }, 'Create account'))),
+    PAGES && h('section', { class: 'card' }, h('h2', {}, 'Or try it without an account'), h('p', {}, 'Nothing is saved online, but there is no AI feedback on what you say.'), h('button', { onclick: async () => { sessionStorage.setItem('im_demo', '1'); DEMO = true; me = await api('GET', '/me'); route(); } }, 'Try without an account')));
 }
 
 async function home() {
@@ -82,7 +85,7 @@ async function home() {
   const prep = pick([[30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [0, 'No timer']], opt.prep ?? 30), limit = pick([[120, '2 minutes'], [180, '3 minutes'], [0, 'No timer (stops at 5 minutes)']], opt.limit ?? 120);
   const del = h('input', { type: 'checkbox', checked: opt.delivery ?? true }), read = h('input', { type: 'checkbox', checked: opt.read ?? false });
   const est = h('p', { class: 'muted' }); const upd = () => { const p = +prep.value, l = +limit.value; est.textContent = p && l ? `Up to ${Math.ceil(count.value * (p + l) / 60)} minutes, plus feedback.` : 'Takes as long as you need, plus feedback.'; }; [count, prep, limit].forEach(x => x.addEventListener('change', upd)); upd();
-  show('Your practice', DEMO && h('section', { class: 'card' }, h('h2', {}, 'This is a demo'), h('p', {}, 'It runs entirely in your browser. You can record, replay and retry answers, and see transcripts and scores for length, pace and pauses. It has no accounts, no AI feedback on what you say, and no filler-word score.')),
+  show('Your practice', DEMO && h('section', { class: 'card' }, h('h2', {}, 'No account'), h('p', {}, 'This runs entirely in your browser. You can record, replay and retry answers, and see transcripts and scores for length, pace and pauses. For AI feedback on what you say, sign in.')),
     h('section', { class: 'card' }, h('h2', {}, 'New mock interview'), h('p', {}, 'Question set: common interview questions'),
       h('label', {}, 'How many questions? ', count), h('label', {}, 'Time to prepare ', prep), h('label', {}, 'Time to answer ', limit),
       h('label', { class: 'check' }, read, 'Read each question aloud'), h('label', { class: 'check' }, del, 'Score delivery (length, pace, pauses and fillers). Turn off if these would not be fair to how you speak.'), est,
@@ -95,7 +98,8 @@ const privacyList = () => h('ul', {}, [
   'Your video and audio stay in this browser tab. They are never uploaded, and are lost when you close the tab.',
   'Speech is turned into text on your device. The first time, your browser downloads a speech model (about 77 MB) from Hugging Face, and software from jsDelivr.',
   me.fillers && 'Fillers are found on your device using Uhm by Desert Ant Labs (about 24 MB the first time). It contacts Desert Ant Labs to check its licence, sending a random ID for this browser, this site\'s address and version details, but not your audio or words.',
-  me.ai ? 'Each question and your transcript are sent to Groq, an AI service that stores data in the United States, to get feedback. Your username, video and audio are not sent. Do not say anything you want kept private.' : 'AI feedback is not connected, so nothing you say is sent to an AI service.',
+  me.ai ? 'Each question and your transcript are sent to Groq, an AI service that stores data in the United States, to get feedback. Your ' + (PAGES ? 'email' : 'username') + ', video and audio are not sent. Do not say anything you want kept private.' : 'AI feedback is not connected, so nothing you say is sent to an AI service.',
+  PAGES && !DEMO && 'Your account and interviews are stored online by Supabase. The person running this project could read them. Delete your account at any time to remove them. This is a hackday project, so use made-up answers.',
   DEMO ? 'Transcripts and measurements are saved only in this browser, until you delete them. Anyone else who uses this browser profile could see them.' : 'Transcripts, measurements, feedback and scores are saved to your account until you delete them.'].filter(Boolean).map(t => h('li', {}, t)));
 
 function check(opt) {
@@ -209,7 +213,7 @@ async function results(id) {
 }
 function scores() {
   const tbl = (keys, cap) => h('div', { class: 'table', tabIndex: 0, role: 'region', 'aria-label': cap }, h('table', {}, h('caption', {}, cap), h('thead', {}, h('tr', {}, ['', '1', '3', '5'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, keys.map(k => h('tr', {}, h('th', { scope: 'row' }, LABEL[k]), RUBRIC[k].map(t => h('td', {}, t)))))));
-  show('How scores work', h('section', { class: 'card' }, DEMO && h('p', {}, h('strong', {}, 'This demo scores delivery only, and not fillers. The rest describes the full version.')), h('p', {}, 'Content is judged by an AI from your transcript and is 70% of an answer\'s score. Delivery is measured by fixed rules and is 30%, or nothing if you turn it off. Scores of 2 and 4 fall between. Your overall score averages first attempts.'), tbl(CONTENT, 'Content'), h('h2', {}, 'What limits a content score'), h('p', {}, 'The AI must quote evidence from your answer, and the app checks the quote is really there. Missing evidence limits the score, whatever the AI suggests:'), h('ul', {}, ['Questions about a past time: no mention of what you did yourself limits Structure and Relevance to 2. No clear result limits them to 3.', 'Strength, weakness and similar questions: no real example limits all three to 3.', 'Questions about your reasons, background or plans: no specific detail limits all three to 2.', 'An answer that misses the question scores 1 for all three. The whole answer is then limited to 2, or to 3 if Relevance is 2, however well it was delivered.'].map(x => h('li', {}, x))), tbl(DELIVERY, 'Delivery'), h('p', {}, 'The delivery ranges are starting assumptions, not proven standards. Transcription and filler detection make mistakes, and can be less accurate for some accents and speech differences. Nothing here judges your face, tone or volume, or predicts whether you would be hired.')));
+  show('How scores work', h('section', { class: 'card' }, PAGES && h('p', {}, h('strong', {}, 'This website does not score filler words yet. Without an account, it scores delivery only.')), h('p', {}, 'Content is judged by an AI from your transcript and is 70% of an answer\'s score. Delivery is measured by fixed rules and is 30%, or nothing if you turn it off. Scores of 2 and 4 fall between. Your overall score averages first attempts.'), tbl(CONTENT, 'Content'), h('h2', {}, 'What limits a content score'), h('p', {}, 'The AI must quote evidence from your answer, and the app checks the quote is really there. Missing evidence limits the score, whatever the AI suggests:'), h('ul', {}, ['Questions about a past time: no mention of what you did yourself limits Structure and Relevance to 2. No clear result limits them to 3.', 'Strength, weakness and similar questions: no real example limits all three to 3.', 'Questions about your reasons, background or plans: no specific detail limits all three to 2.', 'An answer that misses the question scores 1 for all three. The whole answer is then limited to 2, or to 3 if Relevance is 2, however well it was delivered.'].map(x => h('li', {}, x))), tbl(DELIVERY, 'Delivery'), h('p', {}, 'The delivery ranges are starting assumptions, not proven standards. Transcription and filler detection make mistakes, and can be less accurate for some accents and speech differences. Nothing here judges your face, tone or volume, or predicts whether you would be hired.')));
 }
 function account() {
   const err = errorLine(), pw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
@@ -233,4 +237,4 @@ addEventListener('hashchange', () => {
   if (leaving && !confirm('Leave this interview? The answer you are on will be lost.')) { history.replaceState(null, '', last || '#interview'); return; }
   last = location.hash; if (leaving) { current.recording = false; stopCamera(); } stopCamera(); route();
 });
-try { me = await api('GET', '/me'); route(); } catch (e) { show('InterviewMirror', h('p', { class: 'error' }, e.message)); }
+try { me = { user: null, ai: PAGES }; me = await api('GET', '/me'); route(); } catch (e) { show('InterviewMirror', h('p', { class: 'error' }, e.message)); }
