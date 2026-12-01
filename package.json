@@ -1,0 +1,13 @@
+{
+  "name": "interviewmirror",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env app/start.mjs",
+    "test": "node --test app/test/*.test.mjs",
+    "build:function": "node supabase/build-function.mjs",
+    "build:pages": "node app/build-pages.mjs"
+  },
+  "dependencies": { "@desert-ant-labs/uhm": "6.0.0" }
+}

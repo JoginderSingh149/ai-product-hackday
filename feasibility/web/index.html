@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Filler-word test</title>
+<style>body{font:18px/1.5 system-ui;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#111;background:#fff}button,select,input{font:inherit;padding:.4rem .8rem;margin:.2rem}:focus-visible{outline:3px solid #06c}blockquote{background:#eee;padding:1rem;margin:0}section{border-top:1px solid #888;padding:1rem 0}pre{white-space:pre-wrap}</style>
+<h1>Filler-word test</h1>
+<p>Read each fictional script aloud naturally, saying every "um" and "uh". Play it back and correct the filler count to what you really said. Audio stays in this tab unless you press "Save recordings", which stores it in this project's folder on your computer, where git ignores it.</p>
+<p><button id="mic">Set up microphone</button> <label>Microphone <select id="dev"></select></label> <label>Level <meter id="lvl" min="0" max="0.3" value="0"></meter></label> <span id="lvltxt"></span></p>
+<p><label>Model <select id="model"><option value="base">Base (about 77 MB)</option><option value="small">Small (about 249 MB)</option></select></label> <label><input type="checkbox" id="prompted"> Prompt it to keep fillers</label>
+<button id="run">Download model and transcribe all</button> <button id="copy">Copy results</button> <button id="save">Save recordings</button></p>
+<p id="status" role="status">Nothing has been downloaded. Record first.</p>
+<div id="list"></div><h2>Results</h2><pre id="out">None yet</pre>
+<script type="module">
+const scripts=[
+"I led a team project at college. We planned the work, divided the tasks, and finished a week early.",
+"Um, I would say my main strength is, uh, staying organised when things get busy.",
+"I worked in a cafe last summer, and, um, I learned to handle complaints calmly.",
+"So, um, the biggest challenge was, um, time. I, uh, made a schedule and, um, shared it.",
+"My greatest weakness is asking for help too late. I now set a checkpoint every Monday.",
+"Uh, I want this role because, um, I enjoy solving problems with, uh, other people.",
+"Um, um, the customer was upset. I listened, and, uh, then I, um, offered a, uh, replacement.",
+"In five years I hope to be leading small projects and training new starters.",
+"We disagreed about the design, so, uh, I suggested a quick test with, um, five users.",
+"Uh, honestly, um, I was nervous, but I, um, practised, and, uh, it, um, went well, uh, overall."];
+const count=t=>(t.match(/\b(u+m+|u+h+m*|e+r+m*|h+m+)\b/gi)||[]).length;
+const $=id=>document.getElementById(id),blobs=[],report={};let stream,busy=false,ctx,node,an;
+const say=t=>$('status').textContent=t;
+async function openMic(id){stream?.getTracks().forEach(t=>t.stop());stream=await navigator.mediaDevices.getUserMedia({audio:id?{deviceId:{exact:id}}:true});
+ctx??=new AudioContext();await ctx.resume();node?.disconnect();an??=ctx.createAnalyser();node=ctx.createMediaStreamSource(stream);node.connect(an);
+const cur=stream.getAudioTracks()[0].getSettings().deviceId;$('dev').replaceChildren(...(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput').map(d=>new Option(d.label||'Microphone',d.deviceId,false,d.deviceId===cur)));
+const buf=new Float32Array(an.fftSize);clearInterval(window.tick);let best=0;window.tick=setInterval(()=>{an.getFloatTimeDomainData(buf);const p=Math.max(...buf.map(Math.abs));best=Math.max(best,p);$('lvl').value=p;$('lvltxt').textContent=best>.05?'Sound detected':'No clear sound yet: say something'},100)}
+$('mic').onclick=()=>openMic($('dev').value).catch(e=>say('Microphone problem: '+e.message));
+$('dev').onchange=()=>openMic($('dev').value).catch(e=>say('Microphone problem: '+e.message));
+const peak=a=>a.reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+scripts.forEach((s,i)=>{const d=document.createElement('section');
+d.innerHTML=`<h2>Recording ${i+1}</h2><blockquote></blockquote><button>Record ${i+1}</button> <audio controls></audio><label> Fillers actually said <input type="number" min="0" style="width:4rem"></label>`;
+d.querySelector('blockquote').textContent=s;const b=d.querySelector('button'),n=d.querySelector('input');n.id='n'+i;n.value=count(s);
+let rec;b.onclick=async()=>{try{if(rec?.state==='recording'){rec.stop();return}
+if(!stream)await openMic('');const chunks=[];
+rec=new MediaRecorder(stream);rec.ondataavailable=e=>chunks.push(e.data);
+rec.onstop=async()=>{blobs[i]=new Blob(chunks,{type:rec.mimeType});d.querySelector('audio').src=URL.createObjectURL(blobs[i]);b.textContent=`Re-record ${i+1}`;const p=peak(await pcm(blobs[i]));say(p<.02?`Recording ${i+1} is silent or too quiet. Check the microphone and re-record.`:`Recording ${i+1} has sound.`)};
+rec.start();b.textContent=`Stop ${i+1}`}catch(e){say('Microphone problem: '+e.message)}};$('list').append(d)});
+async function pcm(blob){const c=new AudioContext();const a=await c.decodeAudioData(await blob.arrayBuffer());await c.close();
+const o=new OfflineAudioContext(1,Math.ceil(a.duration*16000),16000);const s=o.createBufferSource();s.buffer=a;s.connect(o.destination);s.start();return (await o.startRendering()).getChannelData(0)}
+function wav(a){const b=new DataView(new ArrayBuffer(44+a.length*2)),w=(o,s)=>[...s].forEach((c,i)=>b.setUint8(o+i,c.charCodeAt(0)));
+w(0,'RIFF');b.setUint32(4,36+a.length*2,true);w(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);b.setUint32(24,16000,true);b.setUint32(28,32000,true);b.setUint16(32,2,true);b.setUint16(34,16,true);w(36,'data');b.setUint32(40,a.length*2,true);
+a.forEach((v,i)=>b.setInt16(44+i*2,Math.max(-1,Math.min(1,v))*32767,true));return b.buffer}
+$('save').onclick=async()=>{let ok=0;try{for(let i=0;i<scripts.length;i++){if(!blobs[i])continue;const a=await pcm(blobs[i]);if(peak(a)<.02)continue;
+const x=await fetch('/save/'+(i+1),{method:'POST',headers:{'x-said':String(+$('n'+i).value)},body:wav(a)});if(!x.ok)throw new Error(await x.text());ok++}say(`Saved ${ok} of 10 recordings to the project folder.`)}catch(e){say(`Save failed after ${ok}: `+e.message)}};
+// Whisper special tokens for English-only models: start-of-previous-text, start-of-transcript, no-timestamps
+async function prompted(asr,audio){const p=asr.tokenizer.encode(' Um, so, uh, I was, um, thinking, uh, you know, um, yeah, uh.',{add_special_tokens:false});
+const init=[50360,...p,50257,50362],inputs=await asr.processor(audio);const out=await asr.model.generate({...inputs,decoder_input_ids:init,max_new_tokens:200});
+return asr.tokenizer.decode(out[0].tolist().slice(init.length).map(Number),{skip_special_tokens:true})}
+$('run').onclick=async()=>{if(busy)return;if(!blobs.some(Boolean)){say('Record at least one script first.');return}busy=true;const size=$('model').value,usePrompt=$('prompted').checked,key=size+(usePrompt?'+prompt':'');
+try{say('Loading model...');const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2');
+const asr=await pipeline('automatic-speech-recognition',`onnx-community/whisper-${size}.en_timestamped`,{dtype:'q8',device:'wasm',progress_callback:p=>p.status==='progress'&&say(`Downloading ${p.file}: ${Math.round(p.progress)}%`)});
+const rows=[],skipped=[];for(let i=0;i<scripts.length;i++){if(!blobs[i])continue;say(`Transcribing ${i+1}...`);const audio=await pcm(blobs[i]);if(peak(audio)<.02){skipped.push(i+1);continue}const t=performance.now();
+const text=(usePrompt?await prompted(asr,audio):(await asr(audio,{return_timestamps:'word'})).text).trim();const said=+$('n'+i).value,heard=count(text);
+rows.push({n:i+1,said,heard,within2:Math.abs(said-heard)<=2,seconds:+(audio.length/16000).toFixed(1),took:+((performance.now()-t)/1000).toFixed(1),text})}
+await asr.dispose();const tot=k=>rows.reduce((a,r)=>a+r[k],0);
+const caught=rows.reduce((a,r)=>a+Math.min(r.said,r.heard),0);
+report[key]={recordings:rows.length,skippedAsSilent:skipped,caughtPercent:tot('said')?Math.round(100*caught/tot('said')):null,falseOnClean:rows.filter(r=>!r.said).reduce((a,r)=>a+r.heard,0),within2:rows.filter(r=>r.within2).length,said:tot('said'),heard:tot('heard'),audioSeconds:tot('seconds'),processingSeconds:tot('took'),rows};
+$('out').textContent=JSON.stringify(report,null,1);say('Done. Copy the results into the chat.')}catch(e){say('Failed: '+e.message)}finally{busy=false}};
+$('copy').onclick=async()=>{await navigator.clipboard.writeText($('out').textContent);say('Copied.')};
+</script></html>

@@ -1,0 +1,10 @@
+.env
+.env.*
+node_modules/
+feasibility/results/
+*.webm
+*.wav
+*.mp4
+feasibility/recordings/
+app/data/
+dist/
