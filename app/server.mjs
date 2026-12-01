@@ -7,7 +7,7 @@ import { delivery, answerScore, runScore, runDelivery } from './public/scoring.j
 
 const scrypt = promisify(scryptCb), here = path.dirname(fileURLToPath(import.meta.url)), PUBLIC = path.join(here, 'public');
 const sha = s => createHash('sha256').update(s).digest('hex');
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 const CDN = 'https://cdn.jsdelivr.net';
 const CSP = ["default-src 'self'", `script-src 'self' 'wasm-unsafe-eval' ${CDN}`, "worker-src 'self'", `connect-src 'self' ${CDN} https://huggingface.co https://*.huggingface.co https://*.hf.co https://events.desertant.com`, "media-src 'self' blob:", "img-src 'self' data:", "style-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 // Browsers cannot resolve bare package names inside a worker, so resolve them here, as a bundler would. Uhm itself is unchanged.
