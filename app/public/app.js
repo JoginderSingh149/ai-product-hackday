@@ -10,7 +10,7 @@ const videos = new Map(); // attempt id -> local video URL; never uploaded, gone
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) { if (v === false || v == null) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); }
-  e.append(...kids.flat().filter(x => x != null && x !== false)); return e;
+  e.append(...kids.flat(4).filter(x => x != null && x !== false)); return e;
 }
 const say = t => { $live.textContent = ''; setTimeout(() => { $live.textContent = t; }, 50); };
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -18,6 +18,10 @@ const one = n => n === null ? 'Not scored' : `${(Math.round(n * 10) / 10).toFixe
 function show(title, ...kids) { const t = h('h1', { tabIndex: -1 }, title); $main.replaceChildren(t, ...kids.flat().filter(Boolean)); document.title = `${title} - InterviewMirror`; t.focus(); scrollTo(0, 0); }
 const PAGES = document.documentElement.dataset.mode === 'pages'; // the GitHub Pages build: Supabase instead of the local server
 let DEMO = PAGES && sessionStorage.getItem('im_demo') === '1'; // no account: nothing leaves the browser, and no AI
+// Colour always comes with a word: 4 and up is good, 3 is improve, below 3 is review.
+const band = n => { const v = Math.round(n * 10) / 10; return v >= 4 ? ['good', 'Good'] : v >= 3 ? ['mid', 'Improve'] : ['bad', 'Review']; };
+const pill = (n, text, big) => { const [c, word] = n == null ? ['none', ''] : band(n); return h('span', { class: `pill ${c}${big ? ' big' : ''}` }, text + (word && ` · ${word}`)); };
+const overallPill = (score, del, big) => pill(score ?? del, overallText(score, del).replace(' out of 5', '/5'), big);
 const overallText = (score, del) => score !== null ? one(score) : del !== null && del !== undefined ? `Delivery only: ${one(del)}` : 'Not scored';
 async function api(method, path, data) {
   if (DEMO) return (await import('./local-api.js')).localApi(method, path, data);
@@ -70,7 +74,7 @@ addEventListener('beforeunload', e => { if (busy()) e.preventDefault(); });
 function signIn() {
   const err = errorLine(), name = h('input', { autocomplete: 'username', required: true, name: 'username', type: PAGES ? 'email' : 'text' }), pw = h('input', { type: 'password', required: true, name: 'password', autocomplete: 'current-password' });
   const go = path => act(err, async () => { await api('POST', path, { name: name.value, password: pw.value }); me = await api('GET', '/me'); route(); });
-  show('Practise a video interview', h('p', {}, 'Answer common interview questions on camera. Then see what to fix in each answer, and try again.'),
+  show('Practise a video interview', h('p', {}, 'Answer on camera, see what to fix, try again.'),
     h('form', { class: 'card', onsubmit: go('/login') }, h('h2', {}, 'Sign in or create an account'), h('label', {}, PAGES ? 'Email' : 'Username', name), h('label', {}, 'Password (at least 10 characters)', pw),
       h('p', { class: 'muted' }, PAGES ? ['Your email is used only to sign in. It is not checked, and a forgotten password cannot be reset yet. Use a password you use nowhere else. Interview transcripts are saved online to your account: see ', h('a', { href: '#privacy' }, 'Privacy'), '.'] : 'No email is needed. That also means a forgotten password cannot be reset, so keep it safe.'), err,
       h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'Sign in'), h('button', { type: 'button', onclick: go('/signup') }, 'Create account'))),
@@ -85,13 +89,12 @@ async function home() {
   const prep = pick([[30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [0, 'No timer']], opt.prep ?? 30), limit = pick([[120, '2 minutes'], [180, '3 minutes'], [0, 'No timer (stops at 5 minutes)']], opt.limit ?? 120);
   const del = h('input', { type: 'checkbox', checked: opt.delivery ?? true }), read = h('input', { type: 'checkbox', checked: opt.read ?? false });
   const est = h('p', { class: 'muted' }); const upd = () => { const p = +prep.value, l = +limit.value; est.textContent = p && l ? `Up to ${Math.ceil(count.value * (p + l) / 60)} minutes, plus feedback.` : 'Takes as long as you need, plus feedback.'; }; [count, prep, limit].forEach(x => x.addEventListener('change', upd)); upd();
-  show('Your practice', DEMO && h('section', { class: 'card' }, h('h2', {}, 'No account'), h('p', {}, 'This runs entirely in your browser. You can record, replay and retry answers, and see transcripts and scores for length, pace and pauses. For AI feedback on what you say, sign in.')),
-    h('section', { class: 'card' }, h('h2', {}, 'New mock interview'), h('p', {}, 'Question set: common interview questions'),
-      h('label', {}, 'How many questions? ', count), h('label', {}, 'Time to prepare ', prep), h('label', {}, 'Time to answer ', limit),
-      h('label', { class: 'check' }, read, 'Read each question aloud'), h('label', { class: 'check' }, del, 'Score delivery (length, pace, pauses and fillers). Turn off if these would not be fair to how you speak.'), est,
-      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => { const o = { planned: +count.value, prep: +prep.value, limit: +limit.value, delivery: del.checked, read: read.checked }; localStorage.setItem('im_options', JSON.stringify(o)); check(o); } }, 'Continue')),
-      h('h3', {}, 'Job-role question sets'), h('ul', {}, comingSoon.map(r => h('li', {}, r, ' ', h('span', { class: 'muted' }, '(Coming soon)'))))),
-    h('section', { class: 'card' }, h('h2', {}, 'Past interviews'), problem && h('p', { class: 'error' }, problem), runs.length ? h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, ['Date', 'Answered', 'Overall score'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, runs.map(r => h('tr', {}, h('td', {}, h('a', { href: `#run/${r.id}` }, new Date(r.created).toLocaleString())), h('td', {}, `${r.answered} of ${r.planned}`), h('td', {}, overallText(r.score, r.deliveryScore))))))) : !problem && h('p', {}, 'Nothing here yet.')));
+  show('Your practice', DEMO && h('p', { class: 'muted' }, 'No account: delivery scores only. Sign in for AI feedback.'),
+    h('section', { class: 'card' }, h('h2', {}, 'New mock interview'), h('label', { htmlFor: 'set' }, 'Question set'), h('div', { class: 'pick' }, h('select', { id: 'set', 'aria-describedby': 'soon' }, h('option', { selected: true }, 'Default'), comingSoon.map(r => h('option', { disabled: true }, r))), h('span', { class: 'pill', id: 'soon' }, 'More coming soon')),
+      h('div', { class: 'fields' }, h('label', {}, 'Questions', count), h('label', {}, 'Time to prepare', prep), h('label', {}, 'Time to answer', limit)),
+      h('label', { class: 'check' }, read, 'Read each question aloud'), h('label', { class: 'check' }, del, `Score delivery (length, pace, pauses${PAGES ? '' : ', fillers'}). Turn off if unfair to how you speak.`), est,
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => { const o = { planned: +count.value, prep: +prep.value, limit: +limit.value, delivery: del.checked, read: read.checked }; localStorage.setItem('im_options', JSON.stringify(o)); check(o); } }, 'Continue'))),
+    h('section', { class: 'card' }, h('h2', {}, 'Past interviews'), problem && h('p', { class: 'error' }, problem), runs.length ? h('div', { class: 'table' }, h('table', {}, h('thead', {}, h('tr', {}, ['Date', 'Answered', 'Overall score'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, runs.map(r => h('tr', {}, h('td', {}, h('a', { href: `#run/${r.id}` }, new Date(r.created).toLocaleString())), h('td', {}, `${r.answered} of ${r.planned}`), h('td', {}, overallPill(r.score, r.deliveryScore))))))) : !problem && h('p', {}, 'Nothing here yet.')));
 }
 
 const privacyList = () => h('ul', {}, [
@@ -137,7 +140,7 @@ function ask(q, retry = false) {
   const alive = () => video.isConnected && current === run;
   const count = (secs, label, end) => { clearInterval(timer); const t0 = performance.now(); let warned = false; const f = () => { if (!alive()) { leave(); if (rec?.state === 'recording') { rec.onstop = null; rec.stop(); arec.stop(); } if (current === run) run.recording = false; return; } const gone = (performance.now() - t0) / 1000; left = secs ? Math.max(0, secs - gone) : gone; time.textContent = `${label}: ${clock(secs ? Math.ceil(left) : left)}${secs ? ' left' : ''}`; if (secs && left <= 10 && !warned) { warned = true; say('10 seconds left'); } if (secs && left <= 0) end(); }; f(); timer = setInterval(f, 200); };
   function prepare() {
-    finished = false; status.textContent = 'Get ready. Recording has not started.'; const startB = h('button', { class: 'primary', onclick: record }, 'Start recording now');
+    finished = false; status.className = ''; status.textContent = 'Get ready. Recording has not started.'; const startB = h('button', { class: 'primary', onclick: record }, 'Start recording now');
     buttons.replaceChildren(startB, ...(window.speechSynthesis ? [h('button', { onclick: speak }, 'Read question aloud')] : []), ...(!retry && run.items.length ? [h('button', { onclick: () => { leave(); finishRun(); } }, 'Finish now and get feedback')] : []), ...(retry ? [h('button', { onclick: () => { leave(); run.recording = false; stopCamera(); results(run.id); } }, 'Cancel')] : []));
     if (run.prep) count(run.prep, 'Preparation', record); else { time.textContent = 'No preparation timer. Start when you are ready.'; }
     if (run.read && window.speechSynthesis) speak();
@@ -148,8 +151,8 @@ function ask(q, retry = false) {
     const v = [], a = []; rec = new MediaRecorder(stream); arec = new MediaRecorder(new MediaStream(stream.getAudioTracks()));
     rec.ondataavailable = e => v.push(e.data); arec.ondataavailable = e => a.push(e.data);
     const both = Promise.all([rec, arec].map(r => new Promise(ok => { r.onstop = ok; })));
-    rec.start(); arec.start(); status.textContent = '● Recording'; say('Recording');
-    const stop = () => { if (rec.state !== 'recording') return; clearInterval(timer); status.textContent = 'Checking your recording…'; buttons.replaceChildren(); rec.stop(); arec.stop(); };
+    rec.start(); arec.start(); status.className = 'recording'; status.textContent = '● Recording'; say('Recording');
+    const stop = () => { if (rec.state !== 'recording') return; clearInterval(timer); status.className = ''; status.textContent = 'Checking your recording…'; buttons.replaceChildren(); rec.stop(); arec.stop(); };
     const stopB = h('button', { class: 'primary', onclick: stop }, 'Stop and save answer'); buttons.replaceChildren(stopB); stopB.focus();
     count(run.limit || 0, run.limit ? 'Answer' : 'Recording', stop); if (!run.limit) setTimeout(() => { if (rec?.state === 'recording' && alive()) stop(); }, 300000);
     both.then(async () => {
@@ -176,18 +179,22 @@ function finishRun() {
   }; run.onchange = upd; upd();
 }
 
-const scoreRow = (k, s, reason) => h('tr', {}, h('th', { scope: 'row' }, LABEL[k]), h('td', {}, s === null ? 'Not scored' : `${s} out of 5`), h('td', {}, reason));
-function attemptView(a, refresh) {
+const first = t => t.split(/(?<=[.!?])\s+(?=[A-Z])/)[0];
+// A content reason keeps its limit, if it has one: that is what held the score down.
+const brief = t => { const m = / Limited to (\d) because (.+)$/.exec(t); return m ? `Limited to ${m[1]}: ${m[2]}` : first(t); };
+const scoreRow = (k, s, reason, fix) => h('li', {}, h('div', { class: 'score-head' }, h('strong', {}, LABEL[k]), pill(s, s === null ? 'Not scored' : `${s}/5`)), s !== null && h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { class: `${band(s)[0]} w${s}` })), h('p', {}, reason), fix && h('p', {}, h('strong', {}, 'Fix: '), first(fix)));
+function attemptView(a, refresh, opened) {
   const err = errorLine(), out = [];
-  out.push(h('p', {}, h('strong', {}, overallText(a.score, deliveryMean(a.delivery))), a.disputed && ' (left out of the overall score: transcript flagged)'));
+  out.push(h('div', { class: 'score-head' }, h('h3', {}, `Attempt ${a.attempt}`), overallPill(a.score, deliveryMean(a.delivery))), a.disputed && h('p', { class: 'muted' }, 'Not counted: transcript flagged.'));
   if (videos.has(a.id)) out.push(h('video', { src: videos.get(a.id), controls: true, 'aria-label': `Your recording, attempt ${a.attempt}` }));
-  const msg = { pending: 'Feedback is on its way…', failed: 'Feedback failed.', unavailable: DEMO ? 'This demo has no AI, so structure, clarity and relevance are not scored.' : 'AI feedback is not connected, so content is not scored.', limit: 'You have reached today\'s feedback limit.' }[a.status];
+  const msg = { pending: 'Feedback is on its way…', failed: 'Feedback failed.', unavailable: DEMO ? 'Content not scored without an account.' : 'AI feedback unavailable. Content not scored.', limit: 'You have reached today\'s feedback limit.' }[a.status];
   if (msg) out.push(h('p', { role: 'status' }, msg, ' ', !DEMO && ['failed', 'unavailable', 'limit'].includes(a.status) && h('button', { onclick: act(err, async () => { await api('POST', `/attempts/${a.id}/feedback`); refresh(); }) }, 'Try feedback again')));
-  const rows = []; if (a.feedback) CONTENT.forEach(k => rows.push(scoreRow(k, a.feedback[k].score, a.feedback[k].reason))); if (a.delivery) DELIVERY.forEach(k => rows.push(scoreRow(k, a.delivery[k].score, a.delivery[k].reason)));
-  if (rows.length) out.push(h('div', { class: 'table', tabIndex: 0, role: 'region', 'aria-label': 'Scores' }, h('table', {}, h('thead', {}, h('tr', {}, ['Area', 'Score', 'Why'].map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, rows))));
-  if (a.feedback) for (const k of CONTENT) { const f = a.feedback[k]; out.push(h('h4', {}, LABEL[k])); for (const [t, p] of [['What worked', f.strength], ['What to fix', f.fix]]) out.push(h('p', {}, h('strong', {}, t + ': '), p.text), p.quote && h('blockquote', {}, `“${p.quote}”`)); }
-  out.push(h('h4', {}, 'Transcript'), h('p', { class: 'transcript' }, a.transcript), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.disputed, onchange: async e => { try { await api('POST', `/attempts/${a.id}/disputed`, { disputed: e.target.checked }); refresh(); } catch (x) { e.target.checked = !e.target.checked; err.textContent = x.message; } } }), 'This transcript looks wrong. Leave this answer out of the overall score.'), err);
-  return h('section', {}, h('h3', {}, `Attempt ${a.attempt}`), out.flat().filter(Boolean));
+  const rows = []; if (a.feedback) CONTENT.forEach(k => rows.push(scoreRow(k, a.feedback[k].score, brief(a.feedback[k].reason), a.feedback[k].fix.text))); if (a.delivery) DELIVERY.forEach(k => rows.push(scoreRow(k, a.delivery[k].score, a.delivery[k].reason)));
+  if (rows.length) out.push(h('ul', { class: 'scores' }, rows));
+  const fold = (name, ...kids) => { const key = `${a.id} ${name}`; return h('details', { open: opened.has(key), ontoggle: e => { e.target.open ? opened.add(key) : opened.delete(key); } }, h('summary', {}, name), kids); };
+  if (a.feedback) out.push(fold('Full feedback', CONTENT.map(k => { const f = a.feedback[k]; return [h('h4', {}, LABEL[k]), h('p', {}, f.reason), [['What worked', f.strength], ['What to fix', f.fix]].map(([t, p]) => [h('p', {}, h('strong', {}, `${t}: `), p.text), p.quote && h('blockquote', {}, `“${p.quote}”`)])]; })));
+  out.push(fold('Transcript', h('p', { class: 'transcript' }, a.transcript), h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.disputed, onchange: async e => { try { await api('POST', `/attempts/${a.id}/disputed`, { disputed: e.target.checked }); refresh(); } catch (x) { e.target.checked = !e.target.checked; err.textContent = x.message; } } }), 'Transcript is wrong: leave this answer out of my overall score.')), err);
+  return h('section', {}, out.flat().filter(Boolean));
 }
 let pollFor = 0;
 async function results(id) {
@@ -196,18 +203,18 @@ async function results(id) {
   const overall = h('div'), opened = new Set(), shown = new Map();
   const draw = () => {
     const firsts = run.attempts.filter(a => a.attempt === 1).length;
-    overall.replaceChildren(...[h('p', { class: 'big' }, overallText(run.score, run.deliveryScore)), h('p', {}, `Average of your first attempts. ${firsts} of ${run.planned} questions answered.`), run.score === null && h('p', {}, DEMO ? 'This demo cannot judge what you said, so this covers only length, pace and pauses.' : 'There is no overall score until an answer has AI feedback. Delivery alone is 30% of it.'), here && current.fillerProblem && h('p', { class: 'error' }, 'Filler detection did not work, so fillers were not scored.')].filter(Boolean));
+    overall.replaceChildren(...[h('div', { class: 'score-head' }, h('h2', {}, 'Overall'), overallPill(run.score, run.deliveryScore, true)), h('p', { class: 'muted' }, `First attempts only. ${firsts} of ${run.planned} answered.`), run.score === null && h('p', {}, DEMO ? 'Delivery only. Sign in for AI feedback on what you say.' : 'No overall score until an answer has AI feedback.'), here && current.fillerProblem && h('p', { class: 'error' }, 'Filler detection did not work, so fillers were not scored.')].filter(Boolean));
     for (let q = 0; q < run.planned; q++) {
       const list = run.attempts.filter(a => a.q === q); if (!list.length) continue; let s = shown.get(q);
       const key = JSON.stringify(list); if (s?.key === key) continue;
-      const card = h('section', { class: 'card' }, h('h2', {}, `${q + 1}. ${list[0].question}`), list.length > 1 && h('p', {}, 'Compare attempts: ', list.map(a => `attempt ${a.attempt}: ${overallText(a.score, deliveryMean(a.delivery))}`).join('; '), '.'), list.map(a => attemptView(a, refresh)), here && h('div', { class: 'row' }, h('button', { onclick: act(err, () => again(q)) }, `Try question ${q + 1} again`)));
+      const card = h('section', { class: 'card' }, h('h2', {}, `${q + 1}. ${list[0].question}`), list.length > 1 && h('p', {}, 'Compare attempts: ', list.map(a => `attempt ${a.attempt}: ${overallText(a.score, deliveryMean(a.delivery))}`).join('; ')), list.map(a => attemptView(a, refresh, opened)), here && h('div', { class: 'row' }, h('button', { onclick: act(err, () => again(q)) }, `Try question ${q + 1} again`)));
       if (s) s.card.replaceWith(card); else body.append(card); shown.set(q, { key, card });
     }
   };
   const refresh = async () => { const had = run; try { run = await api('GET', `/runs/${id}`); } catch { run = had; } if (mine === pollFor && overall.isConnected) { draw(); poll(); } };
   let t; const poll = () => { clearTimeout(t); if (run.attempts.some(a => a.status === 'pending')) t = setTimeout(refresh, 3000); };
   const again = async q => { try { stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true }); } catch { throw new Error('Could not open the camera and microphone. Allow both, then try again.'); } ask(q, true); };
-  show('Your feedback', h('section', { class: 'card' }, overall), here ? null : h('p', { class: 'muted' }, 'Videos are not saved, so you can only replay and retry during the session you recorded in.'), err, body,
+  show('Your feedback', h('section', { class: 'card' }, overall), here ? null : h('p', { class: 'muted' }, 'Videos are not saved. Replay and retry work only in the original session.'), err, body,
     h('div', { class: 'row' }, h('button', { onclick: () => { location.hash = 'home'; } }, 'Back to home'), h('button', { class: 'danger', onclick: act(err, async () => { if (!confirm('Delete this interview, its transcripts and scores? This cannot be undone.')) return; await api('DELETE', `/runs/${id}`); if (here) { current = null; dropVideos(); } location.hash = 'home'; }) }, 'Delete this interview')));
   draw(); poll();
 }
